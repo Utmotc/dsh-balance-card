@@ -1,10 +1,10 @@
 {
   "name": "@utmotc/dsh-balance-card",
-  "version": "2.0.0",
+  "version": "2.2.5",
   "publishConfig": {
     "access": "public"
   },
-  "description": "自包含的 DSH 余额/额度侧边栏卡片：跟随当前会话模型背后的厂商，显示余额、百分比与窗口；内置方格 / 圆环 / 线条 / 渐变四种视觉风格，三页设置（卡片样式 / 厂商监控 / 其他工具），21 家厂商直连（API Key、控制台 Cookie、OAuth Token、AK/SK 与自定义 HTTPS），凭据只进 DSH 凭据库，不依赖任何其他插件。",
+  "description": "自包含的 DSH 余额/额度侧边栏卡片：跟随当前会话模型背后的厂商，显示余额、百分比与窗口；四种视觉风格、三页设置、21 家厂商直连；按厂商独立的 TPM / RPM 限流（固定值或动态学习 + 向上试探）；控制台 Cookie 自动续期；凭据只进 DSH 凭据库，不依赖任何其他插件。",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.js",
@@ -57,7 +57,11 @@
     "volcengine",
     "claude",
     "codex",
-    "antigravity"
+    "antigravity",
+    "rate-limit",
+    "tpm",
+    "rpm",
+    "cookie-renewal"
   ],
   "repository": {
     "type": "git",

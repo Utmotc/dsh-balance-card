@@ -9,13 +9,14 @@ import { join } from 'node:path'
 import { createCache } from '../lib/cache.js'
 import { createCredentials, maskValue } from '../lib/credentials.js'
 import { describeError } from '../lib/errors.js'
-import { allVendors, vendorForRoute, vendorById } from '../lib/registry.js'
+import { allVendors, allVendorsFor, monitorableVendorsFor, routeMapFor, vendorById, vendorForRoute, vendorForRouteIn } from '../lib/registry.js'
+import { customDescriptor, credentialRefFor } from '../lib/custom-config.js'
 import { applySettingsPatch, migrateLegacySettings, normalizeCardSettings, normalizeSettings, readSettingsFile, defaultSettings, writeSettingsFile } from '../lib/settings.js'
 import { maybeGenerateDigest, readDigest, readReport, recordSnapshot } from '../lib/report.js'
 import { makeReading, percentReading, remainingFromUsed, round2, isoOf, currencyReading } from '../lib/parse.js'
 import { queryVendor } from '../lib/vendors/index.js'
 import { evaluate, pathValue } from '../lib/vendors/custom.js'
-import { apply } from '../lib/index.js'
+import { apply, PLUGIN_VERSION } from '../lib/index.js'
 
 const tests = []
 const test = (name, fn) => tests.push({ name, fn })
@@ -50,6 +51,24 @@ const stubFetch = (handler) => {
   return () => {
     globalThis.fetch = original
   }
+}
+
+/** 一个带 Set-Cookie 的响应；requestJson 只在 2xx 时读取 getSetCookie()。 */
+const cookieResponse = (body, setCookies) => ({
+  ...response(body),
+  headers: {
+    get: () => null,
+    getSetCookie: () => setCookies,
+  },
+})
+
+const planBody = {
+  success: true,
+  result: {
+    items: [
+      { billingMode: 'credit', usedCredits: 1, totalCredits: 10, resourceStatus: 'Active', expiresAt: '2030-01-01 00:00:00' },
+    ],
+  },
 }
 
 /** 一个可读写的 DSH credentials 替身。 */
@@ -111,7 +130,7 @@ test('default settings are valid and stable', () => {
   assert.equal(settings.version, 2)
   assert.equal(settings.visualStyle, 'grid')
   assert.equal(settings.card.pollMs, 600000)
-  assert.equal(settings.tools.qianfanThrottle.probePace, 'normal')
+  assert.deepEqual(settings.tools.rateLimit, { enabled: false, rules: {} })
   assert.deepEqual(normalizeSettings(settings), settings)
 })
 
@@ -120,16 +139,50 @@ test('settings patch merges vendors and rejects unknown fields', () => {
   const outcome = applySettingsPatch(base, {
     visualStyle: 'ring',
     vendors: { deepseek: { enabled: true, warnPercent: 15 } },
-    tools: { qianfanThrottle: { probePace: 'conservative' } },
+    tools: {
+      rateLimit: {
+        enabled: true,
+        rules: {
+          'baidu-qianfan': {
+            match: { kind: 'vendor', vendorId: 'baidu-qianfan' },
+            label: '百度千帆',
+            mode: 'dynamic',
+            probePace: 'conservative',
+          },
+        },
+      },
+    },
   })
   assert.equal(outcome.error, undefined)
   assert.equal(outcome.next.visualStyle, 'ring')
   assert.equal(outcome.next.vendors.deepseek.enabled, true)
   assert.equal(outcome.next.vendors.deepseek.warnPercent, 15)
-  assert.equal(outcome.next.tools.qianfanThrottle.probePace, 'conservative')
+  assert.equal(outcome.next.tools.rateLimit.enabled, true)
+  assert.equal(outcome.next.tools.rateLimit.rules['baidu-qianfan'].probePace, 'conservative')
   // 未提供的字段保留默认值
   assert.equal(outcome.next.vendors.deepseek.pollMs, null)
-  assert.equal(outcome.next.tools.qianfanThrottle.preset, 'mid')
+  assert.equal(outcome.next.vendors.deepseek.cookieRenew, true)
+  assert.equal(outcome.next.tools.rateLimit.rules['baidu-qianfan'].start.preset, 'balanced')
+
+  const custom = applySettingsPatch(base, {
+    tools: {
+      rateLimit: {
+        rules: {
+          'my-gw': {
+            match: { kind: 'route', mode: 'prefix', value: 'gw-' },
+            label: '我的网关',
+            mode: 'fixed',
+            gates: { rpm: true, tpm: false },
+            limits: { rpm: 30, tpm: 120000 },
+          },
+        },
+      },
+    },
+  })
+  assert.equal(custom.next.tools.rateLimit.rules['my-gw'].mode, 'fixed')
+  assert.equal(custom.next.tools.rateLimit.rules['my-gw'].gates.tpm, false)
+  const removed = applySettingsPatch(custom.next, { tools: { rateLimit: { rules: { 'my-gw': null } } } })
+  assert.equal(removed.next.tools.rateLimit.rules['my-gw'], undefined)
 
   const bad = applySettingsPatch(base, { unknownField: 1 })
   assert.ok(typeof bad.error === 'string')
@@ -176,9 +229,10 @@ test('legacy settings migrate to the final style ids and vendor ids', () => {
   assert.equal(settings.vendors.deepseek.enabled, true)
   assert.equal(settings.vendors.workbuddy, undefined)
   assert.equal(settings.vendors.qoder, undefined)
-  assert.equal(settings.tools.qianfanThrottle.enabled, true)
-  assert.equal(settings.tools.qianfanThrottle.preset, 'high')
-  assert.equal(settings.tools.qianfanThrottle.probePace, 'rare')
+  assert.equal(settings.tools.rateLimit.enabled, true)
+  assert.equal(settings.tools.rateLimit.rules['baidu-qianfan'].mode, 'dynamic')
+  assert.equal(settings.tools.rateLimit.rules['baidu-qianfan'].start.preset, 'aggressive')
+  assert.equal(settings.tools.rateLimit.rules['baidu-qianfan'].probePace, 'rare')
   assert.ok(notes.length >= 1)
 })
 
@@ -193,11 +247,61 @@ test('registry maps provider routes by exact alias and never guesses', () => {
   assert.equal(vendorForRoute('openrouter-pro'), 'openrouter')
   assert.equal(vendorForRoute('openrouter.pro'), undefined)
   assert.equal(vendorForRoute(''), undefined)
-  assert.equal(allVendors().length, 23)
+  assert.equal(allVendors().length, 22)
+  assert.equal(vendorById('custom'), undefined)
   assert.equal(vendorById('grok').status, 'unsupported')
   assert.equal(vendorById('copilot').status, 'unsupported')
   assert.equal(vendorById('deepseek').batch, 1)
   assert.equal(vendorById('mimo').batch, 2)
+})
+
+test('custom vendors are derived from settings and mapped onto DSH routes', () => {
+  const settings = {
+    vendors: {
+      'custom-qiniu': {
+        enabled: true,
+        label: '七牛免费额度',
+        short: '七',
+        routes: ['qiniu-conatus-free', 'qiniu-alias'],
+        authMode: 'cookie',
+        advanced: {
+          endpoint: 'https://portal.qiniu.com/api/proxy/ai-inference/inapi/v1/free-model-campaigns/1024-free/quota',
+          jsonPath: 'data.remaining',
+          unit: 'Tokens',
+          headerName: 'Cookie',
+        },
+      },
+    },
+  }
+  const vendor = customDescriptor('custom-qiniu', settings)
+  assert.equal(vendor.group, 'custom')
+  assert.equal(vendor.label, '七牛免费额度')
+  assert.equal(vendor.custom, true)
+  assert.equal(vendor.authMode, 'cookie')
+  assert.equal(vendor.credential.type, 'cookie')
+  assert.deepEqual(vendor.credential.fields[0].refs, ['CUSTOM_BALANCE_KEY_CUSTOM_QINIU'])
+  assert.equal(vendor.display.kind, 'tokens')
+  // 关联的 DSH 路由映射到这条自定义接口，卡片才会跟随切换模型。
+  assert.equal(vendorForRouteIn(settings, 'qiniu-conatus-free'), 'custom-qiniu')
+  assert.equal(vendorForRouteIn(settings, 'qiniu-alias'), 'custom-qiniu')
+  assert.equal(routeMapFor(settings)['qiniu-conatus-free'], 'custom-qiniu')
+  // 内置路由不受影响。
+  assert.equal(vendorForRouteIn(settings, 'deepseek'), 'deepseek')
+  assert.equal(allVendorsFor(settings).length, 23)
+  assert.deepEqual(
+    monitorableVendorsFor(settings)
+      .filter((entry) => entry.custom === true)
+      .map((entry) => entry.id),
+    ['custom-qiniu'],
+  )
+  // 旧单例沿用原引用名，升级不会丢已保存的 Cookie。
+  assert.equal(credentialRefFor('custom'), 'CUSTOM_BALANCE_KEY')
+  assert.equal(credentialRefFor('custom-qiniu'), 'CUSTOM_BALANCE_KEY_CUSTOM_QINIU')
+  // 没有 authMode 的老配置按 headerName 推断。
+  assert.equal(
+    customDescriptor('custom', { vendors: { custom: { advanced: { endpoint: 'https://example.com/q', headerName: 'Cookie' } } } }).authMode,
+    'cookie',
+  )
 })
 
 test('reading normalization computes remaining percent once', () => {
@@ -299,7 +403,7 @@ test('baidu console login failure is classified as expired', async () => {
 test('custom adapter reads a JSON path and applies a one-variable expression', async () => {
   const restore = stubFetch(() => response({ data: { balance: 12345 } }))
   try {
-    const reading = await queryVendor(vendorById('custom'), {
+    const reading = await queryVendor(customDescriptor('custom', {}), {
       credentials: {},
       settings: {
         advanced: { endpoint: 'https://example.com/balance', jsonPath: 'data.balance', expression: 'value / 100', unit: '¥' },
@@ -316,6 +420,75 @@ test('custom adapter reads a JSON path and applies a one-variable expression', a
   assert.equal(evaluate('process.exit(1)', 1), undefined)
 })
 
+test('custom adapter maps total/used/reset paths and every auth mode', async () => {
+  const seen = []
+  const restore = stubFetch((url, init) => {
+    seen.push({ url, headers: init?.headers ?? {} })
+    return response({
+      data: { verified: true, limit: 100000000, used: 25000000, remaining: 75000000, reset_at: '2026-12-01T00:00:00+08:00' },
+    })
+  })
+  const headerValue = (headers, name) => {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === name) return value
+    }
+    return undefined
+  }
+  try {
+    const settings = {
+      authMode: 'cookie',
+      advanced: {
+        endpoint: 'https://portal.qiniu.com/api/proxy/quota',
+        jsonPath: 'data.remaining',
+        totalPath: 'data.limit',
+        usedPath: 'data.used',
+        resetPath: 'data.reset_at',
+        unit: 'Tokens',
+      },
+    }
+    const reading = await queryVendor(customDescriptor('custom-qiniu', { vendors: { 'custom-qiniu': settings } }), {
+      credentials: { cookie: 'SESSIONID=abc' },
+      settings,
+      timeoutMs: 5000,
+    })
+    assert.equal(reading.kind, 'tokens')
+    assert.equal(reading.remaining, 75000000)
+    assert.equal(reading.total, 100000000)
+    assert.equal(reading.used, 25000000)
+    assert.equal(reading.percent, 75)
+    assert.equal(reading.windows[0].resetsAt, '2026-11-30T16:00:00.000Z')
+    assert.equal(headerValue(seen[0].headers, 'cookie'), 'SESSIONID=abc')
+    assert.equal(headerValue(seen[0].headers, 'authorization'), undefined)
+
+    // 自定义头：原样发送，不加 Bearer。
+    const headerSettings = {
+      authMode: 'header',
+      advanced: { endpoint: 'https://example.com/balance', jsonPath: 'data.remaining', headerName: 'X-Api-Key', unit: '积分' },
+    }
+    seen.length = 0
+    const credits = await queryVendor(customDescriptor('custom-head', { vendors: { 'custom-head': headerSettings } }), {
+      credentials: { key: 'k-123' },
+      settings: headerSettings,
+      timeoutMs: 5000,
+    })
+    assert.equal(credits.kind, 'credits')
+    assert.equal(headerValue(seen[0].headers, 'x-api-key'), 'k-123')
+
+    // 无认证：不带任何认证头。
+    const noneSettings = { authMode: 'none', advanced: { endpoint: 'https://example.com/balance', jsonPath: 'data.remaining' } }
+    seen.length = 0
+    await queryVendor(customDescriptor('custom-open', { vendors: { 'custom-open': noneSettings } }), {
+      credentials: { key: 'ignored' },
+      settings: noneSettings,
+      timeoutMs: 5000,
+    })
+    assert.equal(headerValue(seen[0].headers, 'authorization'), undefined)
+    assert.equal(headerValue(seen[0].headers, 'cookie'), undefined)
+  } finally {
+    restore()
+  }
+})
+
 test('custom adapter rejects plain HTTP before any request', async () => {
   const restore = stubFetch(() => {
     throw new Error('must not be called')
@@ -323,7 +496,7 @@ test('custom adapter rejects plain HTTP before any request', async () => {
   try {
     await assert.rejects(
       () =>
-        queryVendor(vendorById('custom'), {
+        queryVendor(customDescriptor('custom', {}), {
           credentials: {},
           settings: { advanced: { endpoint: 'http://example.com/balance' } },
           timeoutMs: 5000,
@@ -437,12 +610,110 @@ test('host routes answer settings, providers and snapshot without secrets', asyn
 
     const snapshot = await call(routes, '/api/dsh-balance-card/v2/snapshot')
     assert.equal(snapshot.status, 200)
-    assert.equal(snapshot.body.value.version, '2.0.0')
+    assert.equal(snapshot.body.value.version, PLUGIN_VERSION)
     assert.ok(Array.isArray(snapshot.body.value.vendors))
+    assert.ok(snapshot.body.value.tools.rateLimit !== undefined)
     assert.ok(snapshot.body.value.meta.routeMap.deepseek === 'deepseek')
     assert.ok(Array.isArray(snapshot.body.value.meta.routePrefixes))
     assert.ok(snapshot.body.value.meta.routePrefixes.some((entry) => entry[0] === 'baiduqianfan' && entry[1] === 'baidu-qianfan'))
     assert.ok(!JSON.stringify(snapshot.body).includes('sk-hidden-value'))
+  })
+})
+
+test('custom vendor routes create, test, conflict and delete', async () => {
+  await withTempHome(async (dir) => {
+    const { routes, credentials } = await hostHarness(dir, {
+      settingsRows: [
+        { ns: 'llm-pi-ai', value: { providers: { 'qiniu-conatus-free': { apiKeyEnv: 'QINIU_CONATUS_FREE_API_KEY' } } } },
+      ],
+    })
+    const draft = {
+      label: '七牛免费额度',
+      short: '七',
+      routes: ['qiniu-conatus-free'],
+      authMode: 'cookie',
+      advanced: {
+        endpoint: 'https://portal.qiniu.com/api/proxy/ai-inference/inapi/v1/free-model-campaigns/1024-free/quota',
+        jsonPath: 'data.remaining',
+        unit: 'Tokens',
+      },
+    }
+    const created = await call(routes, '/api/dsh-balance-card/v2/custom', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(draft),
+    })
+    assert.equal(created.status, 200)
+    const id = created.body.value.id
+    assert.match(id, /^custom-[a-z0-9-]+$/)
+    assert.equal(created.body.value.settings.vendors[id].authMode, 'cookie')
+    assert.equal(created.body.value.settings.vendors[id].routes[0], 'qiniu-conatus-free')
+
+    const providers = await call(routes, '/api/dsh-balance-card/v2/providers')
+    const row = providers.body.value.vendors.find((vendor) => vendor.id === id)
+    assert.ok(row !== undefined, 'custom row must appear in the roster')
+    assert.equal(row.group, 'custom')
+    assert.equal(row.custom, true)
+    assert.deepEqual(row.routes, ['qiniu-conatus-free'])
+    assert.deepEqual(row.credential.fields.map((field) => field.field), ['cookie'])
+    assert.equal(providers.body.value.routeMap['qiniu-conatus-free'], id)
+
+    // 同一个 route 不能被第二家占用。
+    const conflict = await call(routes, '/api/dsh-balance-card/v2/custom', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...draft, label: '另一家', routes: ['qiniu-conatus-free'] }),
+    })
+    assert.equal(conflict.body.ok, false)
+    assert.equal(conflict.body.error.code, 'route-taken')
+
+    // 未保存的草稿也能测：值通过请求体传，不落盘。
+    const restore = stubFetch(() => response({ data: { limit: 100, used: 58, remaining: 42, reset_at: '2026-12-01T00:00:00+08:00' } }))
+    let tested
+    try {
+      tested = await call(routes, '/api/dsh-balance-card/v2/custom/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...draft,
+          id,
+          advanced: { ...draft.advanced, totalPath: 'data.limit', usedPath: 'data.used', resetPath: 'data.reset_at' },
+          value: 'SESSIONID=abc',
+        }),
+      })
+    } finally {
+      restore()
+    }
+    assert.equal(tested.body.value.reachable, true)
+    assert.equal(tested.body.value.reading.remaining, 42)
+    assert.equal(tested.body.value.reading.percent, 42)
+
+    // 保存凭据后行变成「已配置」，引用名按实例派生。
+    await call(routes, '/api/dsh-balance-card/v2/credentials', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ vendorId: id, field: 'cookie', value: 'SESSIONID=abc' }),
+    })
+    const after = await call(routes, '/api/dsh-balance-card/v2/providers')
+    assert.equal(after.body.value.vendors.find((vendor) => vendor.id === id).configured, true)
+    assert.ok(credentials.values.has('CUSTOM_BALANCE_KEY_CUSTOM_API'))
+
+    // 删除自定义接口：设置与凭据引用一起清掉。
+    const deleted = await call(routes, '/api/dsh-balance-card/v2/custom/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+    assert.equal(deleted.status, 200)
+    assert.equal(deleted.body.value.settings.vendors[id], undefined)
+    assert.equal(credentials.values.has('CUSTOM_BALANCE_KEY_CUSTOM_API'), false)
+    // 内置厂商不允许被当成自定义接口修改或删除。
+    const builtin = await call(routes, '/api/dsh-balance-card/v2/custom', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...draft, id: 'deepseek', label: 'deepseek' }),
+    })
+    assert.equal(builtin.body.ok, false)
   })
 })
 
@@ -595,6 +866,70 @@ test('a console redirect is classified as an expired login, not a network failur
   } finally {
     restore()
   }
+})
+
+test('cookie renewal saves a rotated Set-Cookie and reports it in the snapshot', async () => {
+  await withTempHome(async (dir) => {
+    const file = join(dir, 'balance-settings-v2.json')
+    const patched = applySettingsPatch(defaultSettings(), {
+      vendors: { 'baidu-qianfan': { enabled: true } },
+      card: { pollMs: 15000 },
+    })
+    writeSettingsFile(file, patched.next)
+    const { routes, credentials } = await hostHarness(dir)
+    credentials.values.set('BAIDU_QIANFAN_COOKIE', 'BDUSS=old; bce-session=s1')
+    const restore = stubFetch((url) => {
+      if (String(url).includes('tokenPlanPersonal/resource')) {
+        return cookieResponse(planBody, ['bce-session=s2; Path=/; Domain=.baidu.com'])
+      }
+      return response({})
+    })
+    try {
+      const answer = await call(routes, '/api/dsh-balance-card/v2/snapshot', { method: 'GET' })
+      assert.equal(answer.status, 200)
+      const row = answer.body.value.vendors.find((vendor) => vendor.id === 'baidu-qianfan')
+      assert.equal(
+        credentials.values.get('BAIDU_QIANFAN_COOKIE'),
+        'BDUSS=old; bce-session=s2',
+        '轮换后的 bce-session 必须写回凭据库',
+      )
+      assert.equal(row.cookieRenewal.available, true)
+      assert.equal(row.cookieRenewal.enabled, true)
+      assert.equal(row.cookieRenewal.writable, true)
+      assert.ok(row.cookieRenewal.lastSuccessAt > 0)
+      assert.equal(row.cookieRenewal.updatedCount, 1)
+    } finally {
+      restore()
+    }
+  })
+})
+
+test('cookie renewal switch off leaves the stored cookie untouched', async () => {
+  await withTempHome(async (dir) => {
+    const file = join(dir, 'balance-settings-v2.json')
+    const patched = applySettingsPatch(defaultSettings(), {
+      vendors: { 'baidu-qianfan': { enabled: true, cookieRenew: false } },
+      card: { pollMs: 15000 },
+    })
+    writeSettingsFile(file, patched.next)
+    const { routes, credentials } = await hostHarness(dir)
+    credentials.values.set('BAIDU_QIANFAN_COOKIE', 'BDUSS=old; bce-session=s1')
+    const restore = stubFetch((url) => {
+      if (String(url).includes('tokenPlanPersonal/resource')) {
+        return cookieResponse(planBody, ['bce-session=s2; Path=/; Domain=.baidu.com'])
+      }
+      return response({})
+    })
+    try {
+      const answer = await call(routes, '/api/dsh-balance-card/v2/snapshot', { method: 'GET' })
+      assert.equal(answer.status, 200)
+      assert.equal(credentials.values.get('BAIDU_QIANFAN_COOKIE'), 'BDUSS=old; bce-session=s1')
+      const row = answer.body.value.vendors.find((vendor) => vendor.id === 'baidu-qianfan')
+      assert.equal(row.cookieRenewal.enabled, false)
+    } finally {
+      restore()
+    }
+  })
 })
 
 test('daily report records consumption and generates one digest after the configured time', async () => {

@@ -1,13 +1,13 @@
-# dsh-balance-card 2.0
+# dsh-balance-card 2.2.5
 
 **把当前会话模型背后厂商的余额与额度，做成 dsh Web 侧边栏里的一张卡片。**
 
-自包含：只依赖 DSH 的 `credentials` 与 `connection`，不调用任何其他插件、不读其他插件的环回路由。四种卡片风格、三页设置、21 家厂商直连都在本插件内闭环。
+自包含：只依赖 DSH 的 `credentials` 与 `connection`，不调用任何其他插件、不读其他插件的环回路由。四种卡片风格、三页设置、20 家内置厂商直连，外加可以自己添加的任意 HTTPS 余额接口，都在本插件内闭环。
 
 [![release](https://img.shields.io/github/v/release/Utmotc/dsh-balance-card?include_prereleases&label=release)](https://github.com/Utmotc/dsh-balance-card/releases)
 [![npm](https://img.shields.io/npm/v/@utmotc/dsh-balance-card?label=npm)](https://www.npmjs.com/package/@utmotc/dsh-balance-card)
 [![license](https://img.shields.io/github/license/Utmotc/dsh-balance-card)](LICENSE)
-[![dsh-plugin](https://img.shields.io/badge/dsh-plugin-2.0.0-4D6BFE)](https://github.com/topics/dsh-plugin)
+[![dsh-plugin](https://img.shields.io/badge/dsh-plugin-2.2.5-4D6BFE)](https://github.com/topics/dsh-plugin)
 
 ![四种卡片风格](assets/screenshots/card-styles.png)
 
@@ -25,17 +25,20 @@
 - **四种风格。** 方格（默认）/ 圆环 / 线条 / 渐变；同一份读数四种画法，切换风格不重新请求、不改数字。
 - **三页设置。** 卡片样式 / 厂商监控 / 其他工具；主题不提供选项，始终跟随 DSH 软件明暗。
 - **每家一个开关。** 行开关只表示「本插件是否监控这家」；关闭后不再发请求，保留凭据与设置。开关即时生效，不需要刷新。
-- **21 家厂商直连。** API Key、控制台 Cookie、OAuth Token、AK/SK、自定义 HTTPS 五种接入方式；Grok / Copilot 明确暂不支持。
+- **20 家内置厂商直连。** API Key、控制台 Cookie、OAuth Token、AK/SK、自定义 HTTPS 五种接入方式；Grok / Copilot 明确暂不支持。
+- **自定义余额接口可添加多条。** 「自定义」分组末尾常驻「点击配置自定义厂商」的空行：就地展开表单，填名称、关联 DSH 厂商、HTTPS 端点、认证方式（无 / Bearer / Cookie / 自定义头）与 JSON 路径，凭据在同一个定义卡片里填写。保存后这一行变成正式厂商，底部再补一行新的空行；关联了哪家厂商，切换到对应模型时卡片就显示它。
+- **自定义接口也能进限流。** 添加的自定义厂商同样出现在「TPM / RPM 限流 → 添加厂商」面板（带「自定义」标识），规则按关联路由命中；没关联路由的置灰。
 - **凭据只进 DSH 凭据库。** 浏览器只拿到归一化读数、单位、状态与错误码；测试连接也不回显明文。
 - **错误诚实。** 未配置、登录过期、限流、超时、解析失败分别给不同的下一步；失败不伪造 0。
-- **千帆限流。** 关闭 / 固定 / 动态；四档向上试探节奏（频繁 / 正常 / 保守 / 几乎不），默认正常。
+- **多厂商 TPM / RPM 限流。** 每个厂商一条独立规则，可只限 RPM、只限 TPM 或两者都限；固定值或动态学习 + 四档向上试探节奏；自定义 provider 用精确 / 前缀匹配。
+- **Cookie 自动续期。** 百度千帆等控制台 Cookie 类厂商会保存响应里轮换的新 Cookie，并在 DSH 运行期间按刷新间隔保活；支持厂商默认开启，可逐家关闭。
 - **金额型不画无效进度。** 没有预算时隐藏空进度条，改为放大金额；有总量的额度与积分照常显示比例。
 
 ## 安装
 
 要求 **dsh 0.1.7 或更新**，Node **22.19+**（或 24+）。
 
-> npm 2.0.0 与 GitHub `v2.0.0` 是同一份代码，两种安装源任选。
+> npm 2.1.0 与 GitHub `v2.1.0` 是同一份代码，两种安装源任选。
 
 ### 终端安装（推荐）
 
@@ -48,7 +51,7 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card
 或固定 GitHub 标签：
 
 ```bash
-dsh plugin --profile <profile> add https://github.com/Utmotc/dsh-balance-card/archive/refs/tags/v2.0.0.tar.gz
+dsh plugin --profile <profile> add https://github.com/Utmotc/dsh-balance-card/archive/refs/tags/v2.1.0.tar.gz
 ```
 
 把 `<profile>` 换成实际使用的 profile，例如 `desktop` 或 `web`。
@@ -98,12 +101,13 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card@latest
 
 - 凭据：掩码 + 更换 / 测试连接 / 清除（二次确认）；复用 DSH 官方 Key 时显示「DSH」并隐藏清除。
 - 监控：刷新间隔、告警阈值、主窗口、余额基准（仅金额型）。
+- 登录态维护：控制台 Cookie 类厂商的「Cookie 自动续期」开关，默认开启；保存响应里轮换的新 Cookie，并按刷新间隔保活。百度千帆为已确认支持，SCNet / 小米 MiMo 为兼容模式。
 - 高级：端点覆盖、JSON 路径、算式、单位、Workspace ID / Org ID / Account ID、允许私有网段。
 - 最近读取与错误说明；底部「限流保护 → 其他工具」。
 
 ### 其他工具
 
-1. **百度千帆限流**：关闭 / 固定 / 动态，三档预设、安全系数、四档试探节奏、路由明细、重置学习值。
+1. **TPM / RPM 限流**：一家厂商一条规则，可只限 RPM、只限 TPM 或两者都限；固定值 / 动态学习，起点档位（稳健 / 均衡 / 激进 / 宽松 / 自定义）、安全系数、四档试探节奏、路由明细、重置学习值；支持自定义 provider 精确 / 前缀匹配。
 2. **低余额告警**：阈值、临界阈值、安静时段；通知服务不可用时降级为卡片变色。
 3. **用量日报**：本地快照差分，按天汇总；到点生成一份昨日摘要。
 4. **自定义工具槽位**：首版为虚线空槽，后续内置注册，不执行外部代码。
@@ -193,6 +197,7 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card@latest
 - 设置文件原子写（临时文件 + rename），写入串行化。
 - 所有路由走 Connection 的鉴权 `/api` 通道，不注册未鉴权的 `webServer` 路由。
 - 不读其他插件目录、不调用其他插件路由、不依赖任何 npm 包。
+- Cookie 自动续期只接受与请求 host 匹配的 `Set-Cookie`，只在 2xx 响应时保存；302/401/403 的清 Cookie 指令不会写回。`cookie-renewal.json` 只记录时间戳、次数与错误，不记录 Cookie 本身。
 
 ## Host 路由
 
@@ -220,7 +225,8 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card@latest
 |---|---|---|
 | `balance-settings-v2.json` | `$DSH_HOME/dsh-balance-card/` | 普通设置（不含密钥） |
 | `balance-settings.v1.backup.json` | 同上 | 迁移前的 1.x 设置备份 |
-| `throttle-state.json` | 同上 | 千帆限流学习状态 |
+| `throttle-state.json` | 同上 | 多厂商限流学习状态（按规则 id） |
+| `cookie-renewal.json` | 同上 | Cookie 续期元数据（时间 / 次数 / 错误，不含 Cookie） |
 | `daily-usage.json` | 同上 | 用量日报快照 |
 
 `$DSH_HOME` 默认 `~/.dsh`；可用行配置 `settingsFile` / `throttleStateFile` 指定。
@@ -237,8 +243,8 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card@latest
    - `accentColor` → `accent`；白色 → 品牌；
    - `pollMs` / `warnPercent` / `showUpdatedAt` / `groupDigits` / `unitStyle` → 对应卡片字段；
    - `providers.*` → `vendors.<id>.enabled`（`kimi-coding → kimi`；WorkBuddy / Qoder / OrcaTerm / cost-meter / MobileClaw 丢弃）；
-   - `throttle*` → `tools.qianfanThrottle.*`。
-4. 旧凭据引用不变；旧 `throttle-state.json` 继续使用。
+   - `throttle*` → `tools.rateLimit.rules['baidu-qianfan']`（旧千帆预设映射为起点档位，固定值保留）。
+4. 旧凭据引用不变；旧 `throttle-state.json` 的路由状态按规则归并后继续使用。
 
 迁移失败不写新文件，卡片退安全默认，设置页显示失败原因与备份路径。
 
@@ -264,11 +270,13 @@ dsh plugin --profile <profile> add @utmotc/dsh-balance-card@latest
 ## 开发与测试
 
 ```bash
-node test/host.test.mjs      # 24 项
-node test/client.test.cjs    # 23 项
+node test/host.test.mjs       # 26 项
+node test/client.test.cjs     # 25 项
 node test/throttle.test.mjs
+node test/rate-limit.test.mjs
+node test/cookies.test.mjs
 node test/scnet.test.mjs
-node test/bench-throttle.mjs # 可选
+node test/bench-throttle.mjs  # 可选
 ```
 
 新增厂商：
@@ -282,7 +290,7 @@ node test/bench-throttle.mjs # 可选
 
 ## 发布 npm（可选）
 
-市场收录不依赖 npm；发布后可显示下载量。2.0.0 已发布到 npm。后续版本：
+市场收录不依赖 npm；发布后可显示下载量。2.0.0 已发布到 npm，2.1.0 发布步骤相同：
 
 ```bash
 npm publish --access public
@@ -292,6 +300,7 @@ npm publish --access public
 
 ## 版本
 
+- **2.1.0** — 多厂商 TPM / RPM 限流（独立规则、只限 RPM / TPM、固定 / 动态、自定义 provider）；控制台 Cookie 自动续期（百度千帆确认支持，SCNet / MiMo 兼容模式）；旧千帆设置与学习状态迁移。
 - **2.0.0** — 自包含重写：四种风格、三页设置、21 家厂商、v2 路由、旧设置迁移、官方 API Key 复用；删除全部依赖插件与输入框胶囊。
 - **1.4.0** — 旧版：WorkBuddy / Qoder / OrcaTerm / cost-meter / subscriptions 依赖桥接。
 

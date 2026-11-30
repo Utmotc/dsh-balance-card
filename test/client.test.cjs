@@ -210,25 +210,32 @@ const vendorSettings = (enabled = true) => ({
   budget: null,
   unitOverride: null,
   account: 'default',
+  cookieRenew: true,
   advanced: {},
 })
 
+const rateRule = (overrides = {}) => ({
+  id: 'baidu-qianfan',
+  label: '百度千帆',
+  match: { kind: 'vendor', vendorId: 'baidu-qianfan' },
+  enabled: true,
+  mode: 'dynamic',
+  gates: { rpm: true, tpm: true },
+  limits: { rpm: 6, tpm: 30000 },
+  start: { preset: 'balanced', rpm: 6, tpm: 30000 },
+  safety: 0.7,
+  probe: true,
+  probePace: 'normal',
+  concurrency: 2,
+  cooldownCapMs: 600000,
+  queueTimeoutMs: 180000,
+  ...overrides,
+})
+
 const toolSettings = () => ({
-  qianfanThrottle: {
+  rateLimit: {
     enabled: false,
-    mode: 'dynamic',
-    preset: 'mid',
-    safety: 0.7,
-    maxConcurrent: 2,
-    cooldownCapMs: 600000,
-    queueTimeoutMs: 180000,
-    probe: true,
-    probePace: 'normal',
-    manual: {
-      low: { rpm: 2, tpm: 8000, concurrency: 1 },
-      mid: { rpm: 6, tpm: 30000, concurrency: 2 },
-      high: { rpm: 15, tpm: 80000, concurrency: 3 },
-    },
+    rules: { 'baidu-qianfan': rateRule() },
   },
   lowBalanceAlert: { enabled: true, warnPercent: 20, criticalPercent: 10, notify: false, quietHours: null },
   dailyReport: { enabled: false, time: '09:00', format: 'digest' },
@@ -277,6 +284,64 @@ const qianfanVendor = (overrides = {}) => ({
   enabled: true,
   settings: vendorSettings(true),
   credentialFields: [{ field: 'cookie', label: '控制台 Cookie', secret: true, multiline: true, configured: true, preview: 'abc•', source: 'file', writable: true }],
+  cookieRenewal: {
+    available: true,
+    confirmed: true,
+    enabled: true,
+    writable: true,
+    lastAttemptAt: Date.now() - 60000,
+    lastSuccessAt: Date.now() - 120000,
+    updatedCount: 3,
+    lastError: '',
+  },
+  ...overrides,
+})
+
+const customVendor = (overrides = {}) => ({
+  id: 'custom-qiniu',
+  group: 'custom',
+  label: '七牛免费额度',
+  short: '七',
+  status: 'stable',
+  batch: 3,
+  custom: true,
+  authMode: 'cookie',
+  routes: ['qiniu-conatus-free'],
+  credential: {
+    type: 'cookie',
+    fields: [{ field: 'cookie', label: '控制台 Cookie', secret: true, multiline: true }],
+    consoleUrl: '',
+    hint: '',
+  },
+  display: { kind: 'tokens', unit: 'Tokens', windows: ['balance'], primary: 'balance' },
+  configured: true,
+  enabled: true,
+  settings: {
+    ...vendorSettings(true),
+    label: '七牛免费额度',
+    short: '七',
+    routes: ['qiniu-conatus-free'],
+    authMode: 'cookie',
+    advanced: {
+      endpoint: 'https://portal.qiniu.com/api/proxy/ai-inference/inapi/v1/free-model-campaigns/1024-free/quota',
+      jsonPath: 'data.remaining',
+      unit: 'Tokens',
+      headerName: 'Cookie',
+    },
+  },
+  credentialFields: [
+    { field: 'cookie', label: '控制台 Cookie', secret: true, multiline: true, configured: true, preview: 'abc•', source: 'file', writable: true },
+  ],
+  cookieRenewal: {
+    available: true,
+    confirmed: false,
+    enabled: true,
+    writable: true,
+    lastAttemptAt: 0,
+    lastSuccessAt: 0,
+    updatedCount: 0,
+    lastError: '',
+  },
   ...overrides,
 })
 
@@ -332,22 +397,17 @@ const snapshot = (options = {}) => {
       'baidu-qianfan': { status: 'ok', reading, error: null, fetchedAt: Date.now() - 120000, nextAt: 0 },
     },
     tools: {
-      qianfanThrottle: {
-        settings: settings.tools.qianfanThrottle,
+      rateLimit: {
+        settings: settings.tools.rateLimit,
         status: {
           enabled: false,
-          mode: 'dynamic',
-          probeEnabled: true,
-          probePace: 'normal',
-          preset: 'mid',
-          safety: 0.7,
-          maxConcurrent: 2,
-          cooldownCapMs: 600000,
-          queueTimeoutMs: 180000,
+          rules: [],
+          totals: { rules: 1, enabled: 1, queued: 0, cooling: 0, today429: 0 },
           queued: 0,
           badge: 'off',
           active: null,
           routes: [],
+          lastFailure: null,
         },
       },
       lowBalanceAlert: settings.tools.lowBalanceAlert,
@@ -380,6 +440,8 @@ const load = (options = {}) => {
   const state = {
     snapshot: options.snapshot ?? snapshot(),
     settingsPosts: [],
+    customPosts: [],
+    customDeletes: [],
     requests: [],
     snapshotCalls: 0,
     throttle: options.throttle ?? null,
@@ -439,7 +501,16 @@ const load = (options = {}) => {
         state.snapshot = { ...state.snapshot, settings: next }
         return json({ ok: true, value: { settings: next } })
       }
-      if (target.includes('/v2/throttle/status')) return json({ ok: true, value: state.throttle ?? state.snapshot.tools.qianfanThrottle.status })
+      if (target.includes('/v2/throttle/status')) return json({ ok: true, value: state.throttle ?? state.snapshot.tools.rateLimit.status })
+      if (target.includes('/v2/custom/test')) return json({ ok: true, value: { reachable: true, reading } })
+      if (target.includes('/v2/custom/delete')) {
+        state.customDeletes.push(JSON.parse(init.body))
+        return json({ ok: true, value: { deleted: 'custom-qiniu' } })
+      }
+      if (target.includes('/v2/custom')) {
+        state.customPosts.push(JSON.parse(init.body))
+        return json({ ok: true, value: { id: 'custom-api', settings: state.snapshot.settings } })
+      }
       if (target.includes('/v2/refresh')) return json({ ok: true, value: { throttled: false, readings: {} } })
       if (target.includes('/v2/credentials/test')) return json({ ok: true, value: { reachable: true, reading } })
       if (target.includes('/v2/credentials')) return json({ ok: true, value: { saved: true } })
@@ -673,6 +744,158 @@ test('vendor switch posts an optimistic settings patch', async () => {
   assert.equal(patch.vendors['baidu-qianfan'].enabled, false)
 })
 
+test('custom vendor expands straight into the definition form', async () => {
+  const { exports, mini, state } = load()
+  const row = customVendor()
+  state.snapshot = snapshot({
+    settings: { vendors: { 'baidu-qianfan': vendorSettings(true), 'custom-qiniu': row.settings } },
+    vendors: [qianfanVendor(), row],
+  })
+  state.snapshot.meta.providers = ['qiniu-conatus-free', 'scnet']
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const vendorsTab = find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控')
+  vendorsTab.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  let all = texts(tree).join(' ')
+  assert.ok(all.includes('七牛免费额度'), all)
+  assert.ok(all.includes('qiniu-conatus-free'), all)
+  // 入口是列表末尾的空行，而不是组标题按钮。
+  assert.ok(all.includes('点击配置自定义厂商'), all)
+  assert.ok(!all.includes('＋ 添加接口'), all)
+
+  const rowNode = find(tree, (node) => node.props?.role === 'button' && texts(node).join('').includes('七牛免费额度'))
+  assert.ok(rowNode !== null, 'custom row must be expandable')
+  rowNode.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  all = texts(tree).join(' ')
+  // 展开即编辑：定义里的基础项直接可见，没有二级「编辑定义」。
+  assert.ok(all.includes('定义'), all)
+  assert.ok(all.includes('关联 DSH 厂商'), all)
+  assert.ok(all.includes('接口地址（HTTPS）'), all)
+  assert.ok(all.includes('控制台 Cookie'), all)
+  assert.ok(all.includes('自动检测 Cookie 是否可续期'), all)
+  assert.ok(all.includes('可能成功/可能失败'), all)
+  assert.ok(all.includes('保存'), all)
+  assert.ok(all.includes('删除'), all)
+  assert.ok(!all.includes('编辑定义'), all)
+})
+
+test('custom form creates a new vendor and its cookie in one save', async () => {
+  const { exports, mini, state } = load()
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const vendorsTab = find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控')
+  vendorsTab.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const ghost = find(tree, (node) => node.props?.role === 'button' && texts(node).join('').includes('点击配置自定义厂商'))
+  assert.ok(ghost !== null, 'ghost row must exist even without custom vendors')
+  ghost.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  let all = texts(tree).join(' ')
+  assert.ok(all.includes('新自定义厂商'), all)
+  assert.ok(all.includes('未保存'), all)
+  assert.ok(all.includes('定义'), all)
+
+  const nameInput = find(tree, (node) => node.type === 'input' && node.props?.placeholder === '例如：七牛免费额度')
+  nameInput.props.onChange({ target: { value: '七牛免费额度' } })
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const urlInput = find(tree, (node) => node.type === 'input' && node.props?.placeholder === 'https://example.com/api/balance')
+  urlInput.props.onChange({ target: { value: 'https://portal.qiniu.com/api/proxy/quota' } })
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const cookieInput = find(tree, (node) => node.type === 'textarea' && node.props?.placeholder === '粘贴整段 Cookie，可含 Cookie: 前缀')
+  assert.ok(cookieInput !== null, 'new form must ask for the cookie once')
+  cookieInput.props.onChange({ target: { value: 'SESSIONID=abc' } })
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+
+  const save = find(tree, (node) => node.type === 'button' && texts(node).join('') === '保存')
+  assert.ok(save !== null, 'save button must render')
+  save.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 40))
+
+  const post = state.customPosts[0]
+  assert.ok(post !== undefined, JSON.stringify(state.requests.map((entry) => entry.url)))
+  assert.equal(post.label, '七牛免费额度')
+  assert.equal(post.authMode, 'cookie')
+  assert.equal(post.advanced.endpoint, 'https://portal.qiniu.com/api/proxy/quota')
+  const stored = state.requests
+    .filter((entry) => String(entry.url).includes('/v2/credentials') && !String(entry.url).includes('/test'))
+    .map((entry) => JSON.parse(entry.init.body))
+  assert.deepEqual(stored[0], { vendorId: 'custom-api', field: 'cookie', value: 'SESSIONID=abc' })
+  // 保存后空行重新出现，可以接着添加。
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  assert.ok(texts(tree).join(' ').includes('点击配置自定义厂商'))
+})
+
+test('saving an existing custom vendor collapses the form', async () => {
+  const { exports, mini, state } = load()
+  const row = customVendor()
+  state.snapshot = snapshot({
+    settings: { vendors: { 'baidu-qianfan': vendorSettings(true), 'custom-qiniu': row.settings } },
+    vendors: [qianfanVendor(), row],
+  })
+  state.snapshot.meta.providers = ['qiniu-conatus-free']
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'button' && texts(node).join('').includes('七牛免费额度')).props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  assert.ok(texts(tree).join(' ').includes('控制台 Cookie'), 'form must be expanded')
+
+  find(tree, (node) => node.type === 'button' && texts(node).join('') === '保存').props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const post = state.customPosts[0]
+  assert.ok(post !== undefined, JSON.stringify(state.requests.map((entry) => entry.url)))
+  assert.equal(post.id, 'custom-qiniu')
+  const all = texts(tree).join(' ')
+  assert.ok(all.includes('七牛免费额度'), all)
+  assert.ok(!all.includes('自动检测 Cookie 是否可续期'), 'form must collapse after save')
+  assert.ok(!all.includes('直接编辑 · 改动即时保存'), 'form must collapse after save')
+})
+
+test('legacy custom vendor without stored label pre-fills the display name', async () => {
+  const { exports, mini, state } = load()
+  const base = customVendor()
+  const legacy = {
+    ...base,
+    label: 'portal.qiniu.com',
+    settings: { ...base.settings, label: undefined },
+  }
+  state.snapshot = snapshot({
+    settings: { vendors: { 'baidu-qianfan': vendorSettings(true), 'custom-qiniu': legacy.settings } },
+    vendors: [qianfanVendor(), legacy],
+  })
+  state.snapshot.meta.providers = ['qiniu-conatus-free']
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'button' && texts(node).join('').includes('portal.qiniu.com')).props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const nameInput = find(tree, (node) => node.type === 'input' && node.props?.placeholder === '例如：七牛免费额度')
+  assert.ok(nameInput !== null, 'name input must render')
+  assert.equal(nameInput.props.value, 'portal.qiniu.com', 'legacy row must prefill the display label instead of an empty name')
+})
+
+test('saving without a name shows a visible alert and posts nothing', async () => {
+  const { exports, mini, state } = load()
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'button' && texts(node).join('').includes('点击配置自定义厂商')).props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.type === 'button' && texts(node).join('') === '保存').props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const alert = find(tree, (node) => node.props?.role === 'alert')
+  assert.ok(alert !== null, 'validation error must be an alert, not a tiny inline text')
+  assert.ok(texts(alert).join('').includes('请填写名称。'), texts(alert).join(''))
+  assert.equal(state.customPosts.length, 0)
+})
+
 test('figureOf formats money, units and plain style', () => {
   const { exports } = load()
   const money = exports.figureOf(
@@ -743,22 +966,24 @@ test('tools page exposes the four probe paces and posts a change', async () => {
   toolsTab.props.onClick()
   tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
   let all = texts(tree).join(' ')
-  assert.ok(all.includes('百度千帆限流'), all)
+  assert.ok(all.includes('TPM / RPM 限流'), all)
   assert.ok(all.includes('低余额告警'), all)
   assert.ok(all.includes('用量日报'), all)
   assert.ok(all.includes('自定义工具槽位'), all)
 
-  const throttleRow = find(
+  const rateRow = find(
     tree,
-    (node) => node.props?.role === 'button' && texts(node).join(' ').includes('百度千帆限流'),
+    (node) => node.props?.role === 'button' && texts(node).join(' ').includes('TPM / RPM 限流'),
   )
-  assert.ok(throttleRow !== null)
-  throttleRow.props.onClick()
+  assert.ok(rateRow !== null)
+  rateRow.props.onClick()
   tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
-  // 关闭状态下只展示模式；先切到「动态」再检查四档节奏。
-  const dynamic = find(tree, (node) => node.type === 'button' && texts(node).join('') === '动态')
-  assert.ok(dynamic !== null)
-  dynamic.props.onClick()
+  const ruleRow = find(
+    tree,
+    (node) => node.props?.role === 'button' && texts(node).join(' ').includes('百度千帆'),
+  )
+  assert.ok(ruleRow !== null)
+  ruleRow.props.onClick()
   tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
   all = texts(tree).join(' ')
   for (const label of ['频繁', '正常', '保守', '几乎不']) assert.ok(all.includes(label), label)
@@ -768,7 +993,148 @@ test('tools page exposes the four probe paces and posts a change', async () => {
   conservative.props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.ok(
-    state.settingsPosts.some((body) => body.tools?.qianfanThrottle?.probePace === 'conservative'),
+    state.settingsPosts.some((body) => body.tools?.rateLimit?.rules?.['baidu-qianfan']?.probePace === 'conservative'),
+    JSON.stringify(state.settingsPosts),
+  )
+})
+
+test('rate limit tool adds a vendor rule and enables the tool', async () => {
+  const { exports, mini, state } = load({
+    snapshot: snapshot({
+      settings: {
+        tools: {
+          rateLimit: { enabled: false, rules: {} },
+          lowBalanceAlert: { enabled: true, warnPercent: 20, criticalPercent: 10, notify: false, quietHours: null },
+          dailyReport: { enabled: false, time: '09:00', format: 'digest' },
+        },
+      },
+    }),
+  })
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const toolsTab = find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '其他工具')
+  toolsTab.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const toolRow = find(tree, (node) => node.props?.role === 'button' && texts(node).join(' ').includes('TPM / RPM 限流'))
+  toolRow.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const addButton = find(tree, (node) => node.type === 'button' && texts(node).join('') === '添加厂商')
+  assert.ok(addButton !== null)
+  addButton.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const addVendor = find(
+    tree,
+    (node) => node.type === 'button' && texts(node).join(' ').includes('百度千帆') && node.props?.className?.includes?.('dbc-add-vendor'),
+  )
+  assert.ok(addVendor !== null)
+  addVendor.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(
+    state.settingsPosts.some(
+      (body) => body.tools?.rateLimit?.enabled === true && body.tools?.rateLimit?.rules?.['baidu-qianfan'] !== undefined,
+    ),
+    JSON.stringify(state.settingsPosts),
+  )
+})
+
+test('custom vendors also appear in the rate limit "add vendor" panel', async () => {
+  const { exports, mini, state } = load({
+    snapshot: snapshot({
+      settings: {
+        vendors: { 'baidu-qianfan': vendorSettings(true), 'custom-qiniu': customVendor().settings },
+        tools: {
+          rateLimit: { enabled: false, rules: {} },
+          lowBalanceAlert: { enabled: true, warnPercent: 20, criticalPercent: 10, notify: false, quietHours: null },
+          dailyReport: { enabled: false, time: '09:00', format: 'digest' },
+        },
+      },
+      vendors: [qianfanVendor(), customVendor()],
+    }),
+  })
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const toolsTab = find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '其他工具')
+  toolsTab.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const toolRow = find(tree, (node) => node.props?.role === 'button' && texts(node).join(' ').includes('TPM / RPM 限流'))
+  toolRow.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.type === 'button' && texts(node).join('') === '添加厂商').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const customEntry = find(
+    tree,
+    (node) => node.type === 'button' && texts(node).join(' ').includes('七牛免费额度') && node.props?.className?.includes?.('dbc-add-vendor'),
+  )
+  assert.ok(customEntry !== null, '自定义厂商必须出现在添加厂商面板里')
+  customEntry.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(
+    state.settingsPosts.some((body) => body.tools?.rateLimit?.rules?.['custom-qiniu'] !== undefined),
+    JSON.stringify(state.settingsPosts),
+  )
+})
+
+test('rate limit panel lists every vendor (no 14-item cap) and blocks unlinked custom ones', async () => {
+  const filler = (index) => ({
+    id: 'filler-' + index,
+    group: 'api',
+    label: '厂商 ' + index,
+    short: String(index),
+    status: 'stable',
+    batch: 1,
+    note: '',
+    credential: { type: 'api-key', fields: [{ field: 'key', label: 'API Key', secret: true, multiline: false }], consoleUrl: '', hint: '' },
+    display: { kind: 'quota', unit: '积分', windows: ['balance'], primary: 'balance' },
+    configured: true,
+    enabled: true,
+    settings: vendorSettings(true),
+  })
+  const linked = customVendor()
+  const unlinkedBase = customVendor({ id: 'custom-gateway', label: '新网关' })
+  const unlinked = {
+    ...unlinkedBase,
+    routes: [],
+    settings: { ...unlinkedBase.settings, label: '新网关', routes: [] },
+  }
+  const vendors = []
+  for (let index = 1; index <= 17; index += 1) vendors.push(filler(index))
+  vendors.push(linked, unlinked)
+
+  const { exports, mini, state } = load({
+    snapshot: snapshot({
+      settings: {
+        vendors: { 'baidu-qianfan': vendorSettings(true), 'custom-qiniu': linked.settings, 'custom-gateway': unlinked.settings },
+        tools: {
+          rateLimit: { enabled: false, rules: {} },
+          lowBalanceAlert: { enabled: true, warnPercent: 20, criticalPercent: 10, notify: false, quietHours: null },
+          dailyReport: { enabled: false, time: '09:00', format: 'digest' },
+        },
+      },
+      vendors,
+    }),
+  })
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '其他工具').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.props?.role === 'button' && texts(node).join(' ').includes('TPM / RPM 限流')).props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  find(tree, (node) => node.type === 'button' && texts(node).join('') === '添加厂商').props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+
+  const all = texts(tree).join(' ')
+  assert.ok(all.includes('自定义'), all)
+  const linkedEntry = find(tree, (node) => node.type === 'button' && texts(node).join(' ').includes('七牛免费额度'))
+  assert.ok(linkedEntry !== null, '第 18 家之后的自定义厂商也必须出现')
+  assert.ok(all.includes('未关联 DSH 厂商'), all)
+
+  const blockedEntry = find(tree, (node) => node.type === 'button' && texts(node).join(' ').includes('新网关'))
+  assert.ok(blockedEntry !== null)
+  assert.equal(blockedEntry.props.disabled, true)
+  blockedEntry.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(
+    !state.settingsPosts.some((body) => body.tools?.rateLimit?.rules?.['custom-gateway'] !== undefined),
     JSON.stringify(state.settingsPosts),
   )
 })
@@ -792,6 +1158,29 @@ test('credential editor tests a saved cookie through the host route', async () =
   testButton.props.onClick()
   tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
   assert.ok(texts(tree).join(' ').includes('连接正常'), texts(tree).join(' '))
+})
+
+test('vendor panel exposes cookie renewal and posts the switch', async () => {
+  const { exports, mini, state } = load()
+  const wallet = exports.createWalletStore()
+  let tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const vendorsTab = find(tree, (node) => node.props?.role === 'tab' && texts(node).join('') === '厂商监控')
+  vendorsTab.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const row = find(tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('dbc-vendor-row'))
+  row.props.onClick()
+  tree = await settle(mini, exports.WalletSettingsSection, { wallet }, state)
+  const all = texts(tree).join(' ')
+  assert.ok(all.includes('Cookie 自动续期'), all)
+  assert.ok(all.includes('上次保存'), all)
+  const renewalSwitch = find(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === 'Cookie 自动续期')
+  assert.ok(renewalSwitch !== null)
+  renewalSwitch.props.onClick({ stopPropagation: () => {} })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(
+    state.settingsPosts.some((body) => body.vendors?.['baidu-qianfan']?.cookieRenew === false),
+    JSON.stringify(state.settingsPosts),
+  )
 })
 
 test('grid card enters compact mode at 264px', () => {
