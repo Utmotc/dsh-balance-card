@@ -6,6 +6,11 @@
 
 [![release](https://img.shields.io/github/v/release/Utmotc/dsh-balance-card?include_prereleases&label=release)](https://github.com/Utmotc/dsh-balance-card/releases)
 [![npm](https://img.shields.io/npm/v/@utmotc/dsh-balance-card?label=npm)](https://www.npmjs.com/package/@utmotc/dsh-balance-card)
+
+[![npm downloads/month](https://img.shields.io/npm/dm/@utmotc/dsh-balance-card?label=npm%20downloads%2Fmonth)](https://www.npmjs.com/package/@utmotc/dsh-balance-card) [![npm total downloads](https://img.shields.io/npm/dt/@utmotc/dsh-balance-card?label=total%20downloads)](https://www.npmjs.com/package/@utmotc/dsh-balance-card) [![Listed in awesome-dsh-plugin](https://img.shields.io/badge/listed%20in-awesome--dsh--plugin-blue)](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+
+> **English:** dsh-balance-card is a DeepSeek Harness (dsh) plugin that shows the API balance and subscription quota of the provider behind your current model, right in the dsh Web sidebar. It supports 21 provider integrations, four card styles, per-provider monitoring, low-balance alerts, and TPM/RPM rate limiting. Listed in [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
+
 [![license](https://img.shields.io/github/license/Utmotc/dsh-balance-card)](LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/dsh-plugin-2.2.5-4D6BFE)](https://github.com/topics/dsh-plugin)
 
